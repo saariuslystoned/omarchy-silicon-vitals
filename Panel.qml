@@ -403,7 +403,7 @@ Panel {
                   anchors.right: parent.right
                   textFormat: Text.PlainText
                   text: service.telemetry.power.present
-                    ? (service.telemetry.power.batteryPercent + "% · " + service.telemetry.power.status)
+                    ? ((service.telemetry.power.batteryPercent !== null ? service.telemetry.power.batteryPercent + "%" : "--") + " · " + service.telemetry.power.status)
                     : (Model.formatWatts(service.telemetry.power.watts) + " · " + service.telemetry.power.status)
                   color: root.foreground
                   font.family: root.fontFamily
@@ -464,7 +464,7 @@ Panel {
                   Text {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
-                    text: modelData.name + " · " + (modelData.curMhz !== null ? Math.round(modelData.curMhz) + " MHz" : "")
+                    text: modelData.name + (modelData.curMhz !== null ? " · " + Math.round(modelData.curMhz) + " MHz" : "")
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
