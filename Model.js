@@ -29,11 +29,23 @@ function normalizeModelName(raw) {
 }
 
 function shellQuote(value) {
-  return "'" + String(value || "").replace(/'/g, "'\\''") + "'"
+  return "'" + String(value === undefined || value === null ? "" : value).replace(/'/g, "'\\''") + "'"
+}
+
+function parseFiniteNumber(value) {
+  if (typeof value === "number") return isFinite(value) ? value : null
+  if (typeof value === "string") {
+    var trimmed = value.trim()
+    if (trimmed === "") return null
+    var n = Number(trimmed)
+    return isFinite(n) ? n : null
+  }
+  return null
 }
 
 function clampRefreshIntervalSec(raw) {
-  var n = parseInt(String(raw || "5"), 10)
+  if (raw === undefined || raw === null || String(raw).trim() === "") return 5
+  var n = parseInt(String(raw), 10)
   if (!isFinite(n)) return 5
   if (n < 2) return 2
   if (n > 60) return 60
@@ -41,38 +53,39 @@ function clampRefreshIntervalSec(raw) {
 }
 
 function normalizeTemperatureUnit(raw) {
-  return String(raw || "C").toUpperCase() === "F" ? "F" : "C"
+  return String(raw || "C").trim().toUpperCase() === "F" ? "F" : "C"
 }
 
 function formatTemp(celsius, unit) {
-  if (celsius === null || celsius === undefined || !isFinite(Number(celsius))) return "--"
-  var c = Number(celsius)
-  if (normalizeTemperatureUnit(unit) === "F") {
-    return Math.round(c * 9 / 5 + 32) + "°F"
-  }
-  return Math.round(c) + "°C"
+  var c = parseFiniteNumber(celsius)
+  if (c === null) return "--"
+  var isF = normalizeTemperatureUnit(unit) === "F"
+  var val = isF ? Math.round(c * 9 / 5 + 32) : Math.round(c)
+  if (val === 0) val = 0
+  return val + (isF ? "°F" : "°C")
 }
 
 function formatFreqMhz(hzOrKhz) {
-  var raw = Number(hzOrKhz)
-  if (!isFinite(raw) || raw <= 0) return "--"
+  var raw = parseFiniteNumber(hzOrKhz)
+  if (raw === null || raw <= 0) return "--"
   // Linux devfreq reports frequencies in Hz (e.g. 600000000 for 600 MHz).
   var mhz = raw >= 1000000 ? raw / 1000000 : (raw >= 1000 ? raw / 1000 : raw)
-  if (mhz >= 1000) return (mhz / 1000).toFixed(2).replace(/\.?0+$/, "") + " GHz"
+  if (Math.round(mhz) >= 1000) return (mhz / 1000).toFixed(2).replace(/\.?0+$/, "") + " GHz"
   return Math.round(mhz) + " MHz"
 }
 
 function formatWatts(watts) {
-  if (watts === null || watts === undefined || !isFinite(Number(watts))) return "--"
-  var abs = Math.abs(Number(watts))
-  var sign = Number(watts) < 0 ? "-" : ""
-  if (abs >= 10) return sign + abs.toFixed(1) + "W"
-  return sign + abs.toFixed(1) + "W"
+  var w = parseFiniteNumber(watts)
+  if (w === null) return "--"
+  var rounded = Math.round(w * 10) / 10
+  if (rounded === 0) return "0.0W"
+  return (rounded < 0 ? "-" : "") + Math.abs(rounded).toFixed(1) + "W"
 }
 
 function formatGib(gib) {
-  if (gib === null || gib === undefined || !isFinite(Number(gib)) || Number(gib) < 0) return "--"
-  return Number(gib).toFixed(1) + " GiB"
+  var g = parseFiniteNumber(gib)
+  if (g === null || g < 0) return "--"
+  return g.toFixed(1) + " GiB"
 }
 
 // Builds a single bounded bash snapshot probe that reads standard Linux sysfs,
@@ -183,7 +196,7 @@ function classifyPlatform(arch, modelName, power, nvidia, devfreq) {
   var lower = model.toLowerCase()
   var archStr = String(arch || "unknown").toLowerCase()
   var hasBattery = !!(power && power.present)
-  var hasNvidia = !!(nvidia && nvidia.available && nvidia.gpus.length > 0)
+  var hasNvidia = !!(nvidia && nvidia.available && Array.isArray(nvidia.gpus) && nvidia.gpus.length > 0)
 
   if (hasNvidia && (/gb10|spark|ascent|gx10/.test(lower) || archStr === "aarch64" || archStr === "arm64")) {
     return {
@@ -236,36 +249,43 @@ function classifyPlatform(arch, modelName, power, nvidia, devfreq) {
 }
 
 function parseThermalZone(cols) {
-  if (cols.length < 3) return null
-  var rawTemp = Number(cols[2])
-  if (!isFinite(rawTemp)) return null
-  // Linux thermal_zone temp is millidegrees Celsius (values > 1000 or < -1000).
+  if (!cols || cols.length < 3) return null
+  var id = cleanText(cols[0], 48)
+  if (!id) return null
+  var rawTemp = parseFiniteNumber(cols[2])
+  if (rawTemp === null) return null
+  // Linux thermal_zone temp is millidegrees Celsius (values >= 500 or <= -500).
   var tempC = Math.abs(rawTemp) >= 500 ? rawTemp / 1000 : rawTemp
   if (tempC < -40 || tempC > 160) return null
+  tempC = Math.round(tempC * 10) / 10
+  if (tempC === 0) tempC = 0
   return {
-    id: cleanText(cols[0], 48),
+    id: id,
     type: cleanText(cols[1] || cols[0], 48),
-    tempC: Math.round(tempC * 10) / 10
+    tempC: tempC
   }
 }
 
 function parsePowerSupply(cols) {
-  if (cols.length < 2) return null
+  if (!cols || cols.length < 2) return null
   var name = cleanText(cols[0], 48)
+  if (!name) return null
   var type = cleanText(cols[1], 32)
-  var status = cleanText(cols[2] || "Unknown", 32)
-  var capRaw = cols[3] !== "" ? Number(cols[3]) : NaN
-  var tempRaw = cols[4] !== "" ? Number(cols[4]) : NaN
-  var powerNowRaw = cols[5] !== "" ? Number(cols[5]) : NaN
-  var currentNowRaw = cols[6] !== "" ? Number(cols[6]) : NaN
-  var voltageNowRaw = cols[7] !== "" ? Number(cols[7]) : NaN
-  var onlineRaw = cols[8] !== "" ? Number(cols[8]) : NaN
+  var status = cleanText(cols[2] || "", 32) || "Unknown"
+  var capRaw = parseFiniteNumber(cols[3])
+  var tempRaw = parseFiniteNumber(cols[4])
+  var powerNowRaw = parseFiniteNumber(cols[5])
+  var currentNowRaw = parseFiniteNumber(cols[6])
+  var voltageNowRaw = parseFiniteNumber(cols[7])
+  var onlineRaw = parseFiniteNumber(cols[8])
 
   var watts = null
-  if (isFinite(powerNowRaw) && powerNowRaw !== 0) {
+  if (powerNowRaw !== null && powerNowRaw !== 0) {
     watts = Math.round((powerNowRaw / 1000000) * 10) / 10
-  } else if (isFinite(currentNowRaw) && isFinite(voltageNowRaw) && voltageNowRaw > 0) {
+  } else if (currentNowRaw !== null && voltageNowRaw !== null && voltageNowRaw > 0) {
     watts = Math.round(((currentNowRaw * voltageNowRaw) / 1e12) * 10) / 10
+  } else if (powerNowRaw === 0) {
+    watts = 0
   }
   if (watts !== null && status.toLowerCase() === "discharging" && watts > 0) {
     watts = -watts
@@ -273,40 +293,48 @@ function parsePowerSupply(cols) {
   if (watts === 0) watts = 0
 
   var tempC = null
-  if (isFinite(tempRaw)) {
-    // sysfs power_supply/temp is in tenths of degree Celsius.
-    tempC = Math.round((Math.abs(tempRaw) > 150 ? tempRaw / 10 : tempRaw) * 10) / 10
+  if (tempRaw !== null) {
+    // Linux power_supply/temp ABI is tenths of degree Celsius; accept millidegrees fallback.
+    var scaledTemp = Math.abs(tempRaw) >= 5000 ? tempRaw / 1000 : tempRaw / 10
+    if (scaledTemp >= -40 && scaledTemp <= 160) {
+      tempC = Math.round(scaledTemp * 10) / 10
+      if (tempC === 0) tempC = 0
+    }
   }
 
   return {
     name: name,
     type: type,
     status: status,
-    capacity: isFinite(capRaw) ? Math.max(0, Math.min(100, Math.round(capRaw))) : null,
+    capacity: capRaw !== null ? Math.max(0, Math.min(100, Math.round(capRaw))) : null,
     tempC: tempC,
     watts: watts,
-    online: isFinite(onlineRaw) ? onlineRaw === 1 : null
+    online: onlineRaw !== null ? onlineRaw === 1 : null
   }
 }
 
 function parseDevfreqRow(cols) {
-  if (cols.length < 3) return null
+  if (!cols || cols.length < 3) return null
   var id = cleanText(cols[0], 64)
+  if (!id) return null
   var name = cleanText(cols[1] || cols[0], 64)
-  var curHz = Number(cols[2])
-  var minHz = cols[3] !== "" ? Number(cols[3]) : NaN
-  var maxHz = cols[4] !== "" ? Number(cols[4]) : NaN
+  var curRaw = parseFiniteNumber(cols[2])
+  var minRaw = parseFiniteNumber(cols[3])
+  var maxRaw = parseFiniteNumber(cols[4])
+  var curHz = curRaw !== null && curRaw >= 0 ? curRaw : null
+  var minHz = minRaw !== null && minRaw >= 0 ? minRaw : 0
+  var maxHz = maxRaw !== null && maxRaw >= 0 ? maxRaw : 0
   var governor = cleanText(cols[5] || "", 32)
   var loadStr = cleanText(cols[6] || "", 32)
 
   var utilPct = null
-  var loadMatch = /^(\d+(?:\.\d+)?)/.exec(loadStr)
+  var loadMatch = /^(-?\d+(?:\.\d+)?)/.exec(loadStr)
   if (loadMatch) {
     var parsedLoad = Number(loadMatch[1])
     if (isFinite(parsedLoad) && parsedLoad >= 0 && parsedLoad <= 100) {
       utilPct = Math.round(parsedLoad)
     }
-  } else if (isFinite(curHz) && isFinite(maxHz) && maxHz > 0) {
+  } else if (curHz !== null && maxHz > 0) {
     utilPct = Math.round(Math.max(0, Math.min(100, (curHz / maxHz) * 100)))
   }
 
@@ -314,9 +342,9 @@ function parseDevfreqRow(cols) {
     id: id,
     name: name,
     role: classifyDevfreqRole(id, name),
-    curHz: isFinite(curHz) ? curHz : 0,
-    minHz: isFinite(minHz) ? minHz : 0,
-    maxHz: isFinite(maxHz) ? maxHz : 0,
+    curHz: curHz !== null ? curHz : 0,
+    minHz: minHz,
+    maxHz: maxHz,
     governor: governor,
     utilPercent: utilPct
   }
@@ -325,18 +353,31 @@ function parseDevfreqRow(cols) {
 function parseNvidiaLine(line) {
   var parts = String(line || "").split(",")
   if (parts.length < 8) return null
+  var name = cleanText(parts[0], 80)
+  if (!name) return null
   var num = function(idx) {
-    var v = Number(String(parts[idx] || "").trim())
-    return isFinite(v) ? v : null
+    return parseFiniteNumber(parts[idx])
   }
+  var tempC = num(1)
+  if (tempC !== null && (tempC < -40 || tempC > 160)) tempC = null
+  var utilPct = num(2)
+  if (utilPct !== null) utilPct = Math.max(0, Math.min(100, utilPct))
+  var curMhz = num(3)
+  if (curMhz !== null && curMhz < 0) curMhz = null
+  var maxMhz = num(4)
+  if (maxMhz !== null && maxMhz < 0) maxMhz = null
+  var memUsedMib = num(5)
+  if (memUsedMib !== null && memUsedMib < 0) memUsedMib = null
+  var memTotalMib = num(6)
+  if (memTotalMib !== null && memTotalMib < 0) memTotalMib = null
   return {
-    name: cleanText(parts[0], 80),
-    tempC: num(1),
-    utilPercent: num(2),
-    curMhz: num(3),
-    maxMhz: num(4),
-    memUsedMib: num(5),
-    memTotalMib: num(6),
+    name: name,
+    tempC: tempC,
+    utilPercent: utilPct,
+    curMhz: curMhz,
+    maxMhz: maxMhz,
+    memUsedMib: memUsedMib,
+    memTotalMib: memTotalMib,
     powerWatts: num(7)
   }
 }
@@ -357,14 +398,14 @@ function parseTelemetryOutput(raw) {
 
   for (var i = 0; i < lines.length; i++) {
     var line = lines[i].replace(/\r$/, "")
-    if (!line) continue
+    if (!line.trim()) continue
     if (line.indexOf("@@") === 0) {
       section = line.slice(2).trim()
       continue
     }
     var cols = line.split("\t")
     if (section === "META") {
-      if (cols[0] === "arch") arch = cleanText(cols[1] || "unknown", 32)
+      if (cols[0] === "arch") arch = cleanText(cols[1] || "unknown", 32) || "unknown"
       else if (cols[0] === "model") modelName = normalizeModelName(cols[1] || "")
     } else if (section === "THERMAL") {
       var z = parseThermalZone(cols)
@@ -376,26 +417,30 @@ function parseTelemetryOutput(raw) {
       var df = parseDevfreqRow(cols)
       if (df) devfreqDevices.push(df)
     } else if (section === "DRM") {
-      if (cols[0]) {
+      var drmNode = cleanText(cols[0], 32)
+      if (drmNode) {
         drmDevices.push({
-          node: cleanText(cols[0], 32),
-          path: cleanText(cols[1] || ("/dev/dri/" + cols[0]), 64),
+          node: drmNode,
+          path: cleanText(cols[1] || ("/dev/dri/" + drmNode), 64),
           driver: cleanText(cols[2] || "", 32)
         })
       }
     } else if (section === "ACCEL") {
-      var info = classifyAcceleratorNode(line)
-      accelNodes.push({
-        path: cleanText(line, 80),
-        kind: info.kind,
-        label: info.label,
-        present: true
-      })
+      var accelPath = cleanText(line, 80)
+      if (accelPath) {
+        var info = classifyAcceleratorNode(accelPath)
+        accelNodes.push({
+          path: accelPath,
+          kind: info.kind,
+          label: info.label,
+          present: true
+        })
+      }
     } else if (section === "NVIDIA") {
       var gpu = parseNvidiaLine(line)
       if (gpu) nvidiaGpus.push(gpu)
     } else if (section === "MEMINFO") {
-      var m = /^(\w+):\s+(\d+)\s*kB/i.exec(line)
+      var m = /^(\w+):\s+(\d+)(?:\s*kB)?/i.exec(line)
       if (m) memKb[m[1]] = Number(m[2])
     }
   }
@@ -411,9 +456,12 @@ function parseTelemetryOutput(raw) {
     }
   }
   if (socC === null && peakC !== null) socC = peakC
-  if (socC === null && nvidiaGpus.length > 0 && nvidiaGpus[0].tempC !== null) {
-    socC = nvidiaGpus[0].tempC
-    peakC = nvidiaGpus[0].tempC
+  for (var ni = 0; ni < nvidiaGpus.length; ni++) {
+    var gpuTemp = nvidiaGpus[ni].tempC
+    if (gpuTemp !== null) {
+      if (peakC === null || gpuTemp > peakC) peakC = gpuTemp
+      if (socC === null) socC = gpuTemp
+    }
   }
   var thermalStatus = "unknown"
   if (peakC !== null) {
@@ -422,14 +470,17 @@ function parseTelemetryOutput(raw) {
     else thermalStatus = "nominal"
   }
 
-  // Pick primary battery supply.
+  // Pick primary battery supply, preferring one with readable capacity.
   var battery = null
   var acOnline = false
   for (var pi = 0; pi < supplies.length; pi++) {
     var s = supplies[pi]
     var t = s.type.toLowerCase()
-    if (t === "battery" && !battery) battery = s
-    else if (t !== "battery" && s.online === true) acOnline = true
+    if (t === "battery") {
+      if (!battery || (battery.capacity === null && s.capacity !== null)) battery = s
+    } else if (s.online === true) {
+      acOnline = true
+    }
   }
   var power = {
     present: battery !== null,
@@ -447,16 +498,19 @@ function parseTelemetryOutput(raw) {
   var npuDevfreq = []
   for (var di = 0; di < devfreqDevices.length; di++) {
     var dev = devfreqDevices[di]
-    if (dev.role === "gpu" && !gpuDevfreq) gpuDevfreq = dev
+    if (dev.role === "gpu" && (!gpuDevfreq || (gpuDevfreq.curHz <= 0 && dev.curHz > 0))) gpuDevfreq = dev
     else if (dev.role === "fabric") fabricDevfreq.push(dev)
     else if (dev.role === "npu") npuDevfreq.push(dev)
   }
 
-  var totalGib = memKb.MemTotal !== undefined ? Math.round((memKb.MemTotal / (1024 * 1024)) * 10) / 10 : null
+  var totalKb = memKb.MemTotal !== undefined && memKb.MemTotal > 0 ? memKb.MemTotal : null
   var availKb = memKb.MemAvailable !== undefined ? memKb.MemAvailable : memKb.MemFree
-  var availGib = availKb !== undefined ? Math.round((availKb / (1024 * 1024)) * 10) / 10 : null
-  var usedGib = (totalGib !== null && availGib !== null) ? Math.max(0, Math.round((totalGib - availGib) * 10) / 10) : null
-  var usedPct = (totalGib !== null && usedGib !== null && totalGib > 0) ? Math.round((usedGib / totalGib) * 100) : null
+  if (availKb === undefined || !isFinite(availKb) || availKb < 0) availKb = null
+  var totalGib = totalKb !== null ? Math.round((totalKb / (1024 * 1024)) * 10) / 10 : null
+  var availGib = availKb !== null ? Math.round((availKb / (1024 * 1024)) * 10) / 10 : null
+  var usedKb = (totalKb !== null && availKb !== null) ? Math.max(0, totalKb - availKb) : null
+  var usedGib = usedKb !== null ? Math.round((usedKb / (1024 * 1024)) * 10) / 10 : null
+  var usedPct = (totalKb !== null && usedKb !== null) ? Math.max(0, Math.min(100, Math.round((usedKb / totalKb) * 100))) : null
 
   var nvidia = { available: nvidiaGpus.length > 0, gpus: nvidiaGpus }
   var devfreqSummary = { devices: devfreqDevices, gpu: gpuDevfreq, fabric: fabricDevfreq, npu: npuDevfreq }
@@ -487,25 +541,39 @@ function modelActionCommand(action, recipe) {
   return cmd
 }
 
+function emptyModelsStatus(installed, state, error) {
+  return {
+    installed: installed,
+    state: state,
+    models: [],
+    activeModels: [],
+    primaryModel: null,
+    lastRecipe: "",
+    ramTotalGib: null,
+    vramTotalGib: null,
+    vramFreeGib: null,
+    error: error || ""
+  }
+}
+
 function parseModelsStatus(raw) {
   var text = String(raw || "").trim()
-  if (!text) {
-    return { installed: false, state: "unavailable", models: [], activeModels: [], primaryModel: null, lastRecipe: "", error: "" }
-  }
+  if (!text) return emptyModelsStatus(false, "unavailable", "")
   var parsed
   try {
     parsed = JSON.parse(text)
   } catch (e) {
-    return { installed: true, state: "error", models: [], activeModels: [], primaryModel: null, lastRecipe: "", error: "Invalid JSON from omarchy-models" }
+    return emptyModelsStatus(true, "error", "Invalid JSON from omarchy-models")
   }
-  if (!parsed || typeof parsed !== "object" || parsed.installed === false) {
-    return { installed: false, state: "unavailable", models: [], activeModels: [], primaryModel: null, lastRecipe: "", error: "" }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.installed === false) {
+    return emptyModelsStatus(false, "unavailable", "")
   }
 
   var map = parsed.models && typeof parsed.models === "object" && !Array.isArray(parsed.models) ? parsed.models : {}
   var list = []
   var active = []
   for (var id in map) {
+    if (!Object.prototype.hasOwnProperty.call(map, id)) continue
     var row = map[id]
     if (!row || typeof row !== "object") continue
     var item = {
@@ -528,6 +596,7 @@ function parseModelsStatus(raw) {
     if (aOn !== bOn) return aOn - bOn
     return a.name.localeCompare(b.name)
   })
+  active.sort(function(a, b) { return a.name.localeCompare(b.name) })
 
   var lastRecipe = cleanText(parsed.last || "", 96)
   var primary = active.length > 0 ? active[0] : null
@@ -547,6 +616,10 @@ function parseModelsStatus(raw) {
     state = "idle"
   }
 
+  var nonNegNum = function(v) {
+    return typeof v === "number" && isFinite(v) && v >= 0 ? v : null
+  }
+
   return {
     installed: true,
     state: state,
@@ -554,9 +627,9 @@ function parseModelsStatus(raw) {
     activeModels: active,
     primaryModel: primary,
     lastRecipe: lastRecipe,
-    ramTotalGib: typeof parsed.ram_total_gib === "number" ? parsed.ram_total_gib : null,
-    vramTotalGib: typeof parsed.vram_total_gib === "number" ? parsed.vram_total_gib : null,
-    vramFreeGib: typeof parsed.vram_free_gib === "number" ? parsed.vram_free_gib : null,
+    ramTotalGib: nonNegNum(parsed.ram_total_gib),
+    vramTotalGib: nonNegNum(parsed.vram_total_gib),
+    vramFreeGib: nonNegNum(parsed.vram_free_gib),
     error: ""
   }
 }
@@ -618,14 +691,15 @@ function parseDictationStatus(raw) {
   var lines = String(raw || "").split("\n")
   var backend = ""
   var available = false
-  var state = "unconfigured"
+  var state = ""
   for (var i = 0; i < lines.length; i++) {
     var parts = lines[i].replace(/\r$/, "").split("\t")
     if (parts[0] === "backend") backend = cleanText(parts[1] || "", 48)
-    else if (parts[0] === "available") available = parts[1] === "1"
-    else if (parts[0] === "state") state = cleanText(parts[1] || "unknown", 32)
+    else if (parts[0] === "available") available = cleanText(parts[1] || "", 8) === "1"
+    else if (parts[0] === "state") state = cleanText(parts[1] || "", 32) || "unknown"
   }
   if (!backend) state = "unconfigured"
+  else if (!state) state = "unknown"
   var lower = state.toLowerCase()
   var recording = lower === "recording" || lower === "dictation" || lower === "listening" || lower === "active"
   return {
@@ -649,31 +723,38 @@ function formatBarPill(telemetry, models, dictation, settings) {
   var showAccel = s.showAcceleratorInBar !== false
   var parts = []
 
-  var tempC = t.thermals ? t.thermals.socC : null
-  if (tempC !== null && tempC !== undefined) {
+  var tempC = t.thermals ? parseFiniteNumber(t.thermals.socC) : null
+  if (tempC !== null) {
     parts.push(formatTemp(tempC, unit))
   }
 
-  var formFactor = t.platform ? t.platform.formFactor : "desktop"
-  var hasBattery = !!(t.power && t.power.present && t.power.batteryPercent !== null)
+  var formFactor = (t.platform && typeof t.platform.formFactor === "string") ? t.platform.formFactor : "desktop"
+  var batteryPct = t.power ? parseFiniteNumber(t.power.batteryPercent) : null
+  var powerWatts = t.power ? parseFiniteNumber(t.power.watts) : null
+  var hasBattery = !!(t.power && t.power.present && batteryPct !== null)
 
   if (showPower && hasBattery) {
-    parts.push(t.power.batteryPercent + "%")
-  } else if (showPower && t.power && t.power.watts !== null && formFactor.indexOf("desktop") === 0) {
-    parts.push(formatWatts(t.power.watts))
+    parts.push(Math.round(batteryPct) + "%")
+  } else if (showPower && powerWatts !== null && formFactor.indexOf("desktop") === 0) {
+    parts.push(formatWatts(powerWatts))
   }
+
+  var nvidiaGpus = (t.nvidia && t.nvidia.available && Array.isArray(t.nvidia.gpus)) ? t.nvidia.gpus : []
+  var nvidiaUtil = nvidiaGpus.length > 0 && nvidiaGpus[0] ? parseFiniteNumber(nvidiaGpus[0].utilPercent) : null
+  var gpuCurHz = (t.devfreq && t.devfreq.gpu) ? parseFiniteNumber(t.devfreq.gpu.curHz) : null
+  var accelNodes = (t.accelerators && Array.isArray(t.accelerators.nodes)) ? t.accelerators.nodes : []
 
   if (showAccel) {
     if (m.state === "running" || m.state === "activating") {
       parts.push("AI")
     } else if (d.recording) {
       parts.push("MIC")
-    } else if (t.nvidia && t.nvidia.available && t.nvidia.gpus.length > 0 && t.nvidia.gpus[0].utilPercent !== null) {
-      parts.push("GPU " + Math.round(t.nvidia.gpus[0].utilPercent) + "%")
-    } else if (t.devfreq && t.devfreq.gpu && t.devfreq.gpu.curHz > 0 && !hasBattery) {
-      parts.push(formatFreqMhz(t.devfreq.gpu.curHz))
-    } else if (t.accelerators && t.accelerators.nodes && t.accelerators.nodes.length > 0 && parts.length < 2) {
-      parts.push(t.accelerators.nodes[0].kind.toUpperCase())
+    } else if (nvidiaUtil !== null) {
+      parts.push("GPU " + Math.round(nvidiaUtil) + "%")
+    } else if (gpuCurHz !== null && gpuCurHz > 0 && !hasBattery) {
+      parts.push(formatFreqMhz(gpuCurHz))
+    } else if (accelNodes.length > 0 && accelNodes[0] && accelNodes[0].kind && parts.length < 2) {
+      parts.push(String(accelNodes[0].kind).toUpperCase())
     }
   }
 
@@ -690,25 +771,34 @@ function formatTooltip(telemetry, models, dictation, settings) {
   var pieces = ["Silicon Vitals"]
 
   if (t.platform && t.platform.label) pieces.push(t.platform.label)
-  if (t.thermals && t.thermals.socC !== null && t.thermals.socC !== undefined) {
-    pieces.push("SoC " + formatTemp(t.thermals.socC, unit))
+  var socC = t.thermals ? parseFiniteNumber(t.thermals.socC) : null
+  if (socC !== null) {
+    pieces.push("SoC " + formatTemp(socC, unit))
   }
-  if (t.power && t.power.present && t.power.batteryPercent !== null) {
-    var pStr = "Battery " + t.power.batteryPercent + "%"
-    if (t.power.watts !== null) pStr += " (" + formatWatts(t.power.watts) + ")"
+  var batteryPct = t.power ? parseFiniteNumber(t.power.batteryPercent) : null
+  var powerWatts = t.power ? parseFiniteNumber(t.power.watts) : null
+  if (t.power && t.power.present && batteryPct !== null) {
+    var pStr = "Battery " + Math.round(batteryPct) + "%"
+    if (powerWatts !== null) pStr += " (" + formatWatts(powerWatts) + ")"
     pieces.push(pStr)
   }
-  if (t.nvidia && t.nvidia.available && t.nvidia.gpus.length > 0) {
-    var ng = t.nvidia.gpus[0]
-    pieces.push("GPU " + (ng.utilPercent !== null ? Math.round(ng.utilPercent) + "%" : formatTemp(ng.tempC, unit)))
-  } else if (t.devfreq && t.devfreq.gpu && t.devfreq.gpu.curHz > 0) {
-    pieces.push("GPU " + formatFreqMhz(t.devfreq.gpu.curHz))
+  var nvidiaGpus = (t.nvidia && t.nvidia.available && Array.isArray(t.nvidia.gpus)) ? t.nvidia.gpus : []
+  var gpuCurHz = (t.devfreq && t.devfreq.gpu) ? parseFiniteNumber(t.devfreq.gpu.curHz) : null
+  if (nvidiaGpus.length > 0 && nvidiaGpus[0]) {
+    var ng = nvidiaGpus[0]
+    var ngUtil = parseFiniteNumber(ng.utilPercent)
+    var ngTemp = parseFiniteNumber(ng.tempC)
+    if (ngUtil !== null) pieces.push("GPU " + Math.round(ngUtil) + "%")
+    else if (ngTemp !== null) pieces.push("GPU " + formatTemp(ngTemp, unit))
+  } else if (gpuCurHz !== null && gpuCurHz > 0) {
+    pieces.push("GPU " + formatFreqMhz(gpuCurHz))
   }
   if (m.installed) {
-    pieces.push("AI: " + (m.primaryModel && m.state === "running" ? m.primaryModel.name : m.state))
+    var aiLabel = (m.primaryModel && m.primaryModel.name && m.state === "running") ? m.primaryModel.name : (m.state || "unknown")
+    pieces.push("AI: " + aiLabel)
   }
-  if (d.configured) {
-    pieces.push("Dictation: " + d.backend + " (" + d.state + ")")
+  if (d.configured && d.backend) {
+    pieces.push("Dictation: " + d.backend + (d.state ? " (" + d.state + ")" : ""))
   }
   return pieces.join(" · ")
 }
